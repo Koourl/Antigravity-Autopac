@@ -1,0 +1,96 @@
+name: Build Antigravity Pacman Repo
+
+on:
+  schedule:
+    - cron: '0 */6 * * *'
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    container:
+      image: archlinux:base-devel
+      options: --user root
+
+    steps:
+      - name: 检出仓库代码
+        uses: actions/checkout@v4
+
+      - name: 初始化构建环境
+        run: |
+          pacman -Syu --noconfirm base-devel curl gzip awk github-cli
+          useradd -m builder
+          echo "builder ALL=(ALL) NOPASSWD: ALL" >> /etc/sudoers
+
+      - name: 直接从 Google 官方仓库检测并下载最新版
+        id: fetch
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          # 1. 下载并解析 Google 官方 APT 仓库索引
+          REPO_BASE="https://pkg.dev"
+          curl -sSL "${REPO_BASE}/dists/antigravity-debian/main/binary-amd64/Packages.gz" | gunzip > /tmp/Packages
+          
+          # 2. 提取最新版本号和官方 .deb 相对路径
+          LATEST_INFO=$(awk '
+            /^Package: antigravity$/ { in_pkg=1; next }
+            /^Package:/ { in_pkg=0 }
+            in_pkg && /^Version:/ { ver=$2 }
+            in_pkg && /^Filename:/ { file=$2 }
+            END { print ver, file }
+          ' /tmp/Packages)
+
+          RAW_VER=$(echo "$LATEST_INFO" | awk '{print $1}')
+          DEB_PATH=$(echo "$LATEST_INFO" | awk '{print $2}')
+          
+          # 清理版本号中的非法字符（Pacman 不允许 pkgver 包含连字符 -）
+          CLEAN_VER=$(echo "$RAW_VER" | sed 's/-/./g')
+          echo "Google 官方最新版本: $CLEAN_VER"
+
+          if [ -z "$CLEAN_VER" ] || [ -z "$DEB_PATH" ]; then
+            echo "解析官方仓库失败，终止任务。"
+            exit 1
+          fi
+
+          # 3. 检查 Release 中是否已存在该版本
+          CURRENT_FILES=$(gh release view latest --json assets -q '.assets[].name' 2>/dev/null || echo "")
+          if echo "$CURRENT_FILES" | grep -q "antigravity-${CLEAN_VER}-1"; then
+            echo "当前已是最新版本 ($CLEAN_VER)，跳过构建。"
+            echo "skip=true" >> $GITHUB_OUTPUT
+            exit 0
+          fi
+
+          echo "发现新版本 ($CLEAN_VER)，开始从 Google 下载..."
+          echo "skip=false" >> $GITHUB_OUTPUT
+
+          # 4. 准备打包目录并下载官方 deb
+          mkdir -p /tmp/build
+          cp PKGBUILD /tmp/build/
+          sed -i "s/^pkgver=.*/pkgver=${CLEAN_VER}/" /tmp/build/PKGBUILD
+          curl -sSL "${REPO_BASE}/${DEB_PATH}" -o /tmp/build/antigravity.deb
+          chown -R builder:builder /tmp/build
+
+      - name: 封装为 Arch 软件包
+        if: steps.fetch.outputs.skip == 'false'
+        run: |
+          su - builder -c "
+            cd /tmp/build
+            makepkg -s --noconfirm
+          "
+
+      - name: 生成 Pacman 索引并发布到 Releases
+        if: steps.fetch.outputs.skip == 'false'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          mkdir -p /tmp/repo
+          cp /tmp/build/*.pkg.tar.zst /tmp/repo/
+          cd /tmp/repo
+          
+          repo-add antigravity-autopac.db.tar.gz *.pkg.tar.zst
+          rm -f antigravity-autopac.db antigravity-autopac.files
+          cp antigravity-autopac.db.tar.gz antigravity-autopac.db
+          cp antigravity-autopac.files.tar.gz antigravity-autopac.files
+
+          gh release delete latest --yes || true
+          gh release create latest /tmp/repo/* --title "Latest Antigravity Build" --notes "Official Google build packaged for Arch Linux"
