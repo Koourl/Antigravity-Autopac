@@ -5,8 +5,9 @@
 #
 # The release tag stays "repo". New versions overwrite assets of the same name
 # (--clobber) and, after the new database is confirmed present, delete older
-# antigravity-autopac-*.pkg.tar.zst assets. Database files are replaced in
-# place and are never deleted by the cleanup step.
+# antigravity-autopac-*.pkg.tar.zst assets plus legacy per-architecture
+# databases. Current database files are replaced in place and are never
+# deleted by the cleanup step.
 #
 # gh release upload --clobber deletes an existing asset before the new bytes
 # are uploaded. A failed upload can leave that one asset missing until the
@@ -44,26 +45,15 @@ if [[ ! "$pkgname" =~ ^[a-z0-9@._+-]+$ || \
   exit 1
 fi
 
-arches=(x86_64 aarch64)
-
 expected_assets() {
-  local arch
-  for arch in "${arches[@]}"; do
-    printf '%s\n' \
-      "${pkgname}-${arch}.db" \
-      "${pkgname}-${arch}.files" \
-      "${pkgname}-${pkgver}-${pkgrel}-${arch}.pkg.tar.zst"
-  done
+  printf '%s\n' \
+    "${pkgname}.db" \
+    "${pkgname}.files" \
+    "${pkgname}-${pkgver}-${pkgrel}-x86_64.pkg.tar.zst"
 }
 
 is_current_package() {
-  local name=$1 arch
-  for arch in "${arches[@]}"; do
-    if [[ "$name" == "${pkgname}-${pkgver}-${pkgrel}-${arch}.pkg.tar.zst" ]]; then
-      return 0
-    fi
-  done
-  return 1
+  [[ "$1" == "${pkgname}-${pkgver}-${pkgrel}-x86_64.pkg.tar.zst" ]]
 }
 
 # Versioned package assets from this pkgname only. Database names and unrelated
@@ -75,16 +65,26 @@ is_versioned_package_asset() {
   [[ "$name" =~ ^${quoted}-[0-9]+(\.[0-9]+)+-[0-9]+-(x86_64|aarch64)\.pkg\.tar\.zst$ ]]
 }
 
+# Databases published before switching to a single [antigravity-autopac] repo.
+is_legacy_database_asset() {
+  case "$1" in
+    "${pkgname}-x86_64.db"|"${pkgname}-x86_64.files"|"${pkgname}-aarch64.db"|"${pkgname}-aarch64.files")
+      return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
 self_test() {
   local name stale
   pkgname=antigravity-autopac
   pkgver=2.39.0
   pkgrel=1
-  arches=(x86_64 aarch64)
   check() {
     local asset=$1 want_stale=$2
     stale=0
-    if is_versioned_package_asset "$asset" && ! is_current_package "$asset"; then
+    if is_legacy_database_asset "$asset"; then
+      stale=1
+    elif is_versioned_package_asset "$asset" && ! is_current_package "$asset"; then
       stale=1
     fi
     if [[ "$stale" != "$want_stale" ]]; then
@@ -95,11 +95,13 @@ self_test() {
   check "antigravity-autopac-2.38.0-1-x86_64.pkg.tar.zst" 1
   check "antigravity-autopac-2.39.0-2-aarch64.pkg.tar.zst" 1
   check "antigravity-autopac-2.39.0-1-x86_64.pkg.tar.zst" 0
-  check "antigravity-autopac-2.39.0-1-aarch64.pkg.tar.zst" 0
-  check "antigravity-autopac-x86_64.db" 0
-  check "antigravity-autopac-x86_64.files" 0
-  check "antigravity-autopac-aarch64.db" 0
-  check "antigravity-autopac-aarch64.files" 0
+  check "antigravity-autopac-2.39.0-1-aarch64.pkg.tar.zst" 1
+  check "antigravity-autopac.db" 0
+  check "antigravity-autopac.files" 0
+  check "antigravity-autopac-x86_64.db" 1
+  check "antigravity-autopac-x86_64.files" 1
+  check "antigravity-autopac-aarch64.db" 1
+  check "antigravity-autopac-aarch64.files" 1
   check "antigravity-autopac-2.39.0-1-x86_64.pkg.tar.zst.sig" 0
   check "antigravity-autopac-debug-2.39.0-1-x86_64.pkg.tar.zst" 0
   check "README.md" 0
@@ -146,7 +148,10 @@ delete_stale_packages() {
   local have=$1 name
   while IFS= read -r name; do
     [[ -n "$name" ]] || continue
-    if is_versioned_package_asset "$name" && ! is_current_package "$name"; then
+    if is_legacy_database_asset "$name"; then
+      echo "删除旧架构数据库附件 ${name}"
+      gh release delete-asset "$tag" "$name" --repo "$GITHUB_REPOSITORY" --yes
+    elif is_versioned_package_asset "$name" && ! is_current_package "$name"; then
       echo "删除旧软件包附件 ${name}"
       gh release delete-asset "$tag" "$name" --repo "$GITHUB_REPOSITORY" --yes
     fi
@@ -175,13 +180,15 @@ build_repository() {
 
 release_notes() {
   cat <<EOF
-pacman repository for ${pkgname} ${pkgver}-${pkgrel} (x86_64 and aarch64).
+pacman repository for ${pkgname} ${pkgver}-${pkgrel} (x86_64).
 
 \`\`\`
+[${pkgname}]
+SigLevel = Never
 Server = https://github.com/${GITHUB_REPOSITORY}/releases/download/${tag}
 \`\`\`
 
-Each architecture has its own database (\`${pkgname}-<arch>.db\` and \`${pkgname}-<arch>.files\`). Pacman appends those filenames, and the package filename, to the Server URL. Assets on this release are replaced in place. See the repository README for pacman.conf.
+The database is \`${pkgname}.db\` and \`${pkgname}.files\`; pacman appends those filenames and the package filename to the Server URL. Assets on this release are replaced in place. See the repository README for details.
 EOF
 }
 
@@ -252,14 +259,9 @@ else
     --notes "$notes"
 fi
 
-arch=""
-for arch in "${arches[@]}"; do
-  upload_asset "$out_dir/${pkgname}-${pkgver}-${pkgrel}-${arch}.pkg.tar.zst"
-done
-for arch in "${arches[@]}"; do
-  upload_asset "$out_dir/${pkgname}-${arch}.db"
-  upload_asset "$out_dir/${pkgname}-${arch}.files"
-done
+upload_asset "$out_dir/${pkgname}-${pkgver}-${pkgrel}-x86_64.pkg.tar.zst"
+upload_asset "$out_dir/${pkgname}.db"
+upload_asset "$out_dir/${pkgname}.files"
 
 asset_names=$(fetch_asset_names)
 if ! release_has_current_assets "$asset_names"; then

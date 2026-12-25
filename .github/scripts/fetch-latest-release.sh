@@ -100,7 +100,7 @@ try:
         if VER_RE.match(ver) and ID_RE.match(build_id):
             page_arches.setdefault((ver, build_id), set()).add(arch)
     for pair, arches in page_arches.items():
-        if {"x64", "arm"}.issubset(arches):
+        if "x64" in arches:
             candidates[pair] = max(candidates.get(pair, 0), 2)
             print(f"下载页发现候选版本: {pair[0]} (build {pair[1]})", file=sys.stderr)
 except Exception as exc:
@@ -141,27 +141,23 @@ for ver, build_id in sorted_pairs:
         break
 
     x86_64_url = f"{GCS_BASE}/{ver}-{build_id}/linux-x64/Antigravity.tar.gz"
-    aarch64_url = f"{GCS_BASE}/{ver}-{build_id}/linux-arm/Antigravity.tar.gz"
 
     ok_x64, size_x64, ts_x64 = check_tarball(x86_64_url)
-    ok_arm, size_arm, ts_arm = check_tarball(aarch64_url)
-    if ok_x64 and ok_arm:
+    if ok_x64:
         top_verified_version = ver_tuple
         verified.append(
             {
                 "version": ver,
                 "build_id": build_id,
                 "x86_64_url": x86_64_url,
-                "aarch64_url": aarch64_url,
                 "size_x64": size_x64,
-                "size_arm": size_arm,
-                "ts": max(ts_x64, ts_arm),
+                "ts": ts_x64,
                 "priority": candidates[(ver, build_id)],
             }
         )
 
 if not verified:
-    print("错误: 所有候选版本的 x86_64/aarch64 安装包 HEAD 校验均未通过", file=sys.stderr)
+    print("错误: 所有候选版本的 x86_64 安装包 HEAD 校验均未通过", file=sys.stderr)
     sys.exit(1)
 
 best = max(
@@ -175,7 +171,7 @@ if not VER_RE.match(best["version"]) or not ID_RE.match(best["build_id"]):
 
 print(
     f"确认最新版本: {best['version']} (build {best['build_id']}), "
-    f"x86_64={best['size_x64']} bytes, aarch64={best['size_arm']} bytes",
+    f"x86_64={best['size_x64']} bytes",
     file=sys.stderr,
 )
 
@@ -183,7 +179,6 @@ lines = [
     f"version={best['version']}",
     f"build_id={best['build_id']}",
     f"x86_64_url={best['x86_64_url']}",
-    f"aarch64_url={best['aarch64_url']}",
 ]
 
 github_output = os.environ.get("GITHUB_OUTPUT")

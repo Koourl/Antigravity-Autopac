@@ -89,7 +89,6 @@ jobs:
           VERSION: ${{ steps.latest.outputs.version }}
           BUILD_ID: ${{ steps.latest.outputs.build_id }}
           X86_64_URL: ${{ steps.latest.outputs.x86_64_url }}
-          AARCH64_URL: ${{ steps.latest.outputs.aarch64_url }}
         shell: bash
         run: |
           set -euo pipefail
@@ -97,17 +96,13 @@ jobs:
           WORK_DIR="$RUNNER_TEMP/antigravity-downloads"
           mkdir -p "$WORK_DIR"
           X86_64_TAR="$WORK_DIR/Antigravity-${VERSION}-${BUILD_ID}-x86_64.tar.gz"
-          AARCH64_TAR="$WORK_DIR/Antigravity-${VERSION}-${BUILD_ID}-aarch64.tar.gz"
 
           bash .github/scripts/download-and-validate.sh "$X86_64_URL" "$X86_64_TAR" "x86_64"
-          bash .github/scripts/download-and-validate.sh "$AARCH64_URL" "$AARCH64_TAR" "aarch64"
-
           X86_64_B2=$(b2sum "$X86_64_TAR" | awk '{print $1}')
-          AARCH64_B2=$(b2sum "$AARCH64_TAR" | awk '{print $1}')
 
           # 保留压缩包，供下一步在 Arch 容器里构建 pacman 包时复用。
           bash .github/scripts/update-package-metadata.sh \
-            "$VERSION" "$BUILD_ID" "$X86_64_B2" "$AARCH64_B2"
+            "$VERSION" "$BUILD_ID" "$X86_64_B2"
 
       - name: Publish pacman repository
         env:

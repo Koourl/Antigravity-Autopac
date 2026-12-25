@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# Build antigravity-autopac for x86_64 and aarch64 and write a pacman
-# repository layout for GitHub Releases.
+# Build antigravity-autopac for x86_64 and write a pacman repository layout
+# for GitHub Releases.
 #
-# repo-add stores one entry per package name, so each architecture gets its
-# own database. repo-add also leaves "<repo>.db" and "<repo>.files" as
-# symlinks; this script copies the gzip archives to regular files with those
-# names, because GitHub Release assets cannot be symlinks and pacman requests
-# exactly "<repo>.db" and "<repo>.files".
+# The database is named <pkgname>.db so pacman.conf can use
+# [antigravity-autopac]. repo-add also leaves "<repo>.db" and "<repo>.files"
+# as symlinks; this script copies the gzip archives to regular files with
+# those names, because GitHub Release assets cannot be symlinks and pacman
+# requests exactly "<repo>.db" and "<repo>.files".
 #
 # Usage: build-pacman-repo.sh <repo-root> <output-dir>
 # Optional env:
@@ -43,14 +43,12 @@ if [[ ! "$pkgname" =~ ^[a-z0-9@._+-]+$ || \
   exit 1
 fi
 
-for required_arch in x86_64 aarch64; do
-  if ! grep -Eq "^arch=\(.*'${required_arch}'.*\)" "$pkgbuild"; then
-    echo "错误: PKGBUILD 未声明架构 ${required_arch}" >&2
-    exit 1
-  fi
-done
+if ! grep -Eq "^arch=\(.*'x86_64'.*\)" "$pkgbuild"; then
+  echo "错误: PKGBUILD 未声明架构 x86_64" >&2
+  exit 1
+fi
 
-arches=(x86_64 aarch64)
+arches=(x86_64)
 
 if (( EUID == 0 )); then
   if ! id builder >/dev/null 2>&1; then
@@ -126,7 +124,7 @@ verify_database() {
 
 add_database() {
   local arch=$1 pkgfile=$2
-  local repo_name="${pkgname}-${arch}"
+  local repo_name="${pkgname}"
   local dbdir pkgbase
   dbdir=$(mktemp -d)
   pkgbase=$(basename "$pkgfile")
@@ -208,7 +206,7 @@ sandbox_directive() {
 }
 
 pacman_sync_and_print() {
-  local arch=$1 repo_arch=$2
+  local arch=x86_64
   local root conf url expect sandbox
   root=$(mktemp -d)
   conf="$root/pacman.conf"
@@ -220,7 +218,7 @@ Architecture = ${arch}
 SigLevel = Never
 LocalFileSigLevel = Never
 ${sandbox}
-[${pkgname}-${repo_arch}]
+[${pkgname}]
 SigLevel = Never
 Server = file://${out_dir}
 EOF
@@ -228,33 +226,14 @@ EOF
     --cachedir "$root/cache" --logfile "$root/pacman.log" --noconfirm -Sy
   pacman --config "$conf" --dbpath "$root/db" --root "$root" \
     --cachedir "$root/cache" --logfile "$root/pacman.log" --noconfirm -Fy
-  if [[ "$arch" == "$repo_arch" ]]; then
-    url=$(pacman --config "$conf" --dbpath "$root/db" --root "$root" \
-      --cachedir "$root/cache" --logfile "$root/pacman.log" --noconfirm -Spdd "$pkgname")
-    expect="file://${out_dir}/${pkgname}-${pkgver}-${pkgrel}-${arch}.pkg.tar.zst"
-    if [[ "$url" != "$expect" ]]; then
-      printf '错误: pacman (%s) 将请求 %q\n期望 %q\n' "$arch" "$url" "$expect" >&2
-      exit 1
-    fi
-    echo "pacman Architecture=${arch} 安装地址: ${url}"
-  else
-    local err
-    err=$(mktemp)
-    if pacman --config "$conf" --dbpath "$root/db" --root "$root" \
-      --cachedir "$root/cache" --logfile "$root/pacman.log" --noconfirm -Spdd "$pkgname" \
-      >"$err" 2>&1; then
-      echo "错误: Architecture=${arch} 不应从 ${repo_arch} 数据库安装 ${pkgname}" >&2
-      cat "$err" >&2
-      exit 1
-    fi
-    if ! grep -q 'architecture' "$err"; then
-      echo "错误: Architecture=${arch} 拒绝 ${repo_arch} 软件包的原因不是架构不匹配" >&2
-      cat "$err" >&2
-      exit 1
-    fi
-    rm -f "$err"
-    echo "pacman Architecture=${arch} 已拒绝 ${repo_arch} 数据库中的软件包"
+  url=$(pacman --config "$conf" --dbpath "$root/db" --root "$root" \
+    --cachedir "$root/cache" --logfile "$root/pacman.log" --noconfirm -Spdd "$pkgname")
+  expect="file://${out_dir}/${pkgname}-${pkgver}-${pkgrel}-${arch}.pkg.tar.zst"
+  if [[ "$url" != "$expect" ]]; then
+    printf '错误: pacman (%s) 将请求 %q\n期望 %q\n' "$arch" "$url" "$expect" >&2
+    exit 1
   fi
+  echo "pacman Architecture=${arch} 安装地址: ${url}"
   rm -rf "$root"
 }
 
@@ -266,12 +245,10 @@ assert_output_names() {
   fi
   actual=$(find "$out_dir" -maxdepth 1 -type f -printf '%f\n' | sort)
   expected=$(
-    for arch in "${arches[@]}"; do
-      printf '%s\n' \
-        "${pkgname}-${arch}.db" \
-        "${pkgname}-${arch}.files" \
-        "${pkgname}-${pkgver}-${pkgrel}-${arch}.pkg.tar.zst"
-    done | sort
+    printf '%s\n' \
+      "${pkgname}.db" \
+      "${pkgname}.files" \
+      "${pkgname}-${pkgver}-${pkgrel}-x86_64.pkg.tar.zst" | sort
   )
   if [[ "$actual" != "$expected" ]]; then
     echo "错误: 输出文件与 pacman 会请求的文件名不一致" >&2
@@ -296,10 +273,7 @@ for arch in "${arches[@]}"; do
 done
 
 assert_output_names
-for arch in "${arches[@]}"; do
-  pacman_sync_and_print "$arch" "$arch"
-done
-pacman_sync_and_print x86_64 aarch64
+pacman_sync_and_print
 
 if [[ -n "${HOST_UID:-}" && -n "${HOST_GID:-}" && "$HOST_UID" =~ ^[0-9]+$ && "$HOST_GID" =~ ^[0-9]+$ ]]; then
   chown -R "${HOST_UID}:${HOST_GID}" "$out_dir"
